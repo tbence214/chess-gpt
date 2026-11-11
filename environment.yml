@@ -1,0 +1,19 @@
+name: chessgpt
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.11.0+cu128
+      - numpy==2.5.4
+      - pandas==3.1.1
+      - matplotlib==3.11.2
+      - tqdm==4.70.1
+      - PyYAML==6.0.3
+      - chess==1.11.2
+      - datasets==5.2.0
+      - jupyterlab==4.6.6
+      - ipykernel==7.4.0
+      - pytest==9.2.0
