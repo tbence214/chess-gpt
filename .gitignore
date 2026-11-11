@@ -1,0 +1,18 @@
+# Large / generated files
+data/
+checkpoints/
+*.bin
+*.npy
+*.pt
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE
+.idea/
