@@ -1,0 +1,25 @@
+run_name: pilot
+train_data: data/pilot/train
+val_data: data/pilot/val
+seed: 0
+
+model:
+  n_layer: 8
+  n_embd: 384
+  n_head: 6
+  max_seq_len: 512
+
+max_tokens: 16384
+lr: 0.0003
+min_lr: 0.00003
+warmup_steps: 200
+max_steps: 5000
+weight_decay: 0.1
+betas: [0.9, 0.95]
+grad_clip: 1.0
+
+eval_interval: 250
+log_interval: 50
+checkpoint_steps: [500, 1000, 2000, 5000]
+compile: false
+num_workers: 2
