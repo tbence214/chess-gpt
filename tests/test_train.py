@@ -5,6 +5,8 @@ from chessgpt.data import write_dataset
 from chessgpt.tokenizer import PAD_ID, encode
 from chessgpt.train import BucketBatchSampler, TokenizedGames, collate_games
 
+from chessgpt.train import BucketBatchSampler, TokenizedGames, collate_games, lr_at
+
 
 def test_collate_pads_to_longest_in_batch():
     games = [torch.tensor([1, 15, 31, 2]), torch.tensor([1, 15, 31, 52, 47, 2])]
@@ -47,3 +49,12 @@ def test_bucket_sampler_reduces_padding():
     random_batches = [perm[i : i + 32] for i in range(0, len(perm), 32)]
     bucket_batches = [np.array(b) for b in BucketBatchSampler(lengths, max_tokens=8192, pool_size=640)]
     assert padded_tokens(bucket_batches) < 0.7 * padded_tokens(random_batches)
+
+
+def test_lr_schedule_hand_computed():
+    cfg = {"lr": 1.0, "min_lr": 0.1, "warmup_steps": 10, "max_steps": 110}
+    assert lr_at(0, cfg) == 0.1                        # warmup: 1/10 of peak
+    assert lr_at(9, cfg) == 1.0                        # end of warmup: peak
+    assert abs(lr_at(60, cfg) - 0.55) < 1e-9           # halfway through cosine: midpoint
+    assert abs(lr_at(110, cfg) - 0.1) < 1e-9           # end: min_lr
+    assert abs(lr_at(500, cfg) - 0.1) < 1e-9           # past the end: stays at min_lr
