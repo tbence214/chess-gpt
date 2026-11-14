@@ -3,6 +3,9 @@ import math
 import torch
 import torch.nn.functional as F
 
+from chessgpt.model import GPT, CausalSelfAttention, GPTConfig, RotaryEmbedding
+from chessgpt.tokenizer import BOS_ID, EOS_ID, PAD_ID, VOCAB_SIZE, encode
+
 from chessgpt.model import CausalSelfAttention, RotaryEmbedding
 
 
@@ -77,3 +80,42 @@ def test_future_tokens_do_not_affect_past_outputs():
     out, out_changed = attn(x), attn(x_changed)
     assert torch.allclose(out[:, :6], out_changed[:, :6], atol=1e-6)
     assert not torch.allclose(out[:, 6:], out_changed[:, 6:], atol=1e-6)
+
+
+SMALL = GPTConfig(n_layer=2, n_embd=32, n_head=4, max_seq_len=32)
+
+
+def test_default_param_count_hand_computed():
+    C, L, V = 384, 8, VOCAB_SIZE
+    per_block = 4 * C * C + 8 * C * C + 2 * (2 * C)  # attn + MLP + two LayerNorms
+    expected = V * C + L * per_block + 2 * C + C * V  # embedding + blocks + ln_f + lm_head
+    model = GPT(GPTConfig())
+    n_params = sum(p.numel() for p in model.parameters())
+    assert n_params == expected == 14_223_360
+
+
+def test_logits_shape():
+    model = GPT(SMALL)
+    idx = torch.randint(0, VOCAB_SIZE, (2, 10))
+    logits, loss = model(idx)
+    assert logits.shape == (2, 10, VOCAB_SIZE)
+    assert loss is None
+
+
+def test_initial_loss_is_close_to_uniform():
+    # Small init -> near-zero logits -> near-uniform prediction -> loss ~ ln(71) = 4.26
+    torch.manual_seed(0)
+    model = GPT(SMALL)
+    idx = torch.randint(3, VOCAB_SIZE, (4, 20))
+    _, loss = model(idx[:, :-1], idx[:, 1:])
+    assert abs(loss.item() - math.log(VOCAB_SIZE)) < 0.1
+
+
+def test_padding_does_not_change_loss():
+    torch.manual_seed(0)
+    model = GPT(SMALL)
+    game = torch.tensor([encode(["e2e4", "e7e5", "g1f3"])])  # <bos> + 6 squares + <eos>
+    padded = torch.cat([game, torch.full((1, 5), PAD_ID)], dim=1)
+    _, loss_plain = model(game[:, :-1], game[:, 1:])
+    _, loss_padded = model(padded[:, :-1], padded[:, 1:])
+    assert torch.allclose(loss_plain, loss_padded, atol=1e-6)
