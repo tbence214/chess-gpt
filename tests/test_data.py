@@ -1,6 +1,7 @@
 import pandas as pd
 
-from chessgpt.data import filter_games, movetext_to_uci
+from chessgpt.data import encode_game, filter_games, load_tokenized, movetext_to_uci, write_dataset
+from chessgpt.tokenizer import BOS_ID, EOS_ID, decode, encode
 
 
 def test_scholars_mate_with_clock_comments():
@@ -51,3 +52,29 @@ def test_filter_games_drops_each_failing_condition():
     })
     kept = filter_games(df)
     assert list(kept.index) == [0]  # only the first row passes every filter
+
+
+TEN_PLY_GAME = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 d6 *"
+
+
+def test_encode_game_statuses():
+    status, payload = encode_game(TEN_PLY_GAME)
+    assert status == "ok"
+    assert decode(list(payload)) == movetext_to_uci(TEN_PLY_GAME)
+    assert encode_game("1. e4 e5 *")[0] == "too_short"
+    assert encode_game("1. e4 e5 2. Ke3 *")[0] == "parse_error"
+
+
+def test_write_and_load_round_trip(tmp_path):
+    games = [
+        bytes(encode(["e2e4", "e7e5"])),
+        bytes(encode(["b7a8q"])),
+        bytes(encode(["d2d4"])),
+    ]
+    write_dataset(tmp_path, games, meta={"n_games": 3})
+    tokens, offsets = load_tokenized(tmp_path)
+    assert len(offsets) == 4
+    for i, original in enumerate(games):
+        game = tokens[offsets[i]:offsets[i + 1]]
+        assert bytes(game) == original
+        assert game[0] == BOS_ID and game[-1] == EOS_ID
