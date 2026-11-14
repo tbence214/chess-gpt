@@ -169,6 +169,7 @@ def train(cfg: dict) -> None:
             print(f"step {step:6d} | val loss {val_loss:.4f}")
             log.writerow([step, "", f"{val_loss:.4f}", "", "", ""])
             log_file.flush()
+            t0 = time.time()
         if step in cfg["checkpoint_steps"] or step == cfg["max_steps"]:
             save_checkpoint(ckpt_dir / f"step_{step:06d}.pt", model, cfg, step)
         if step == cfg["max_steps"]:
@@ -201,7 +202,6 @@ def train(cfg: dict) -> None:
             log.writerow([step + 1, f"{train_loss:.4f}", "", f"{lr:.3e}",
                           f"{tokens_per_s:.0f}", f"{max_mem:.2f}"])
             log_file.flush()
-            t0 = time.time()
             loss_sum.zero_()
             token_sum.zero_()
             t0 = time.time()
