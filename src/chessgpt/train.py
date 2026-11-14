@@ -201,6 +201,7 @@ def train(cfg: dict) -> None:
             log.writerow([step + 1, f"{train_loss:.4f}", "", f"{lr:.3e}",
                           f"{tokens_per_s:.0f}", f"{max_mem:.2f}"])
             log_file.flush()
+            t0 = time.time()
             loss_sum.zero_()
             token_sum.zero_()
             t0 = time.time()
