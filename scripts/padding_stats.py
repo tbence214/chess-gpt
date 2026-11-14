@@ -1,22 +1,18 @@
-"""Compare padding waste of random vs. length-bucketed batches on real data."""
+"""Compare padding waste and per-batch token counts: random vs. token-budget buckets."""
 import numpy as np
 
 from chessgpt.train import BucketBatchSampler, TokenizedGames
 
-BATCH = 128
+BATCH_GAMES, MAX_TOKENS = 128, 16384
 lengths = TokenizedGames("data/pilot/train").lengths - 1  # model input = game minus last token
-real = lengths.sum()
 
 perm = np.random.default_rng(0).permutation(len(lengths))
-random_batches = [perm[i : i + BATCH] for i in range(0, len(perm), BATCH)]
-bucket_batches = [np.array(b) for b in BucketBatchSampler(lengths, BATCH, pool_batches=50)]
+random_batches = [perm[i : i + BATCH_GAMES] for i in range(0, len(perm), BATCH_GAMES)]
+bucket_batches = [np.array(b) for b in BucketBatchSampler(lengths, MAX_TOKENS)]
 
-for name, batches in [("fixed 511", None), ("random", random_batches), ("bucketed", bucket_batches)]:
-    if batches is None:
-        computed = len(lengths) * 511
-        max_lens = [511]
-    else:
-        max_lens = [lengths[b].max() for b in batches]
-        computed = sum(len(b) * lengths[b].max() for b in batches)
-    print(f"{name:10s} useful tokens: {real / computed:6.1%}   "
-          f"batch max length: mean {np.mean(max_lens):5.0f}")
+for name, batches in [("random", random_batches), ("bucketed", bucket_batches)]:
+    real = np.array([lengths[b].sum() for b in batches])
+    padded = np.array([len(b) * lengths[b].max() for b in batches])
+    print(f"{name:9s} useful {real.sum() / padded.sum():6.1%} | real tokens per batch: "
+          f"min {real.min():6,}  median {int(np.median(real)):6,}  max {real.max():6,} | "
+          f"games per batch: {min(map(len, batches))}-{max(map(len, batches))}")

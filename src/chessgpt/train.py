@@ -34,16 +34,19 @@ def collate_games(games: list[torch.Tensor]) -> torch.Tensor:
 
 
 class BucketBatchSampler(Sampler):
-    """Batches of similar-length games to reduce padding.
+    """Length-bucketed batches with a token budget instead of a fixed game count.
 
-    Each epoch: shuffle all games, cut into pools of `pool_batches` batches,
-    sort each pool by length, split it into batches, then shuffle batch order.
+    Each epoch: shuffle all games, cut into pools, sort each pool by length,
+    then fill batches greedily while (n_games * longest_game) <= max_tokens,
+    and finally shuffle batch order. Every batch holds roughly the same number
+    of tokens, so each token gets roughly equal weight in the mean loss.
     """
 
-    def __init__(self, lengths: np.ndarray, batch_size: int, pool_batches: int = 50, seed: int = 0):
+    def __init__(self, lengths: np.ndarray, max_tokens: int, pool_size: int = 6400, seed: int = 0):
+        assert max_tokens >= lengths.max(), "max_tokens must fit the longest game"
         self.lengths = lengths
-        self.batch_size = batch_size
-        self.pool_size = batch_size * pool_batches
+        self.max_tokens = max_tokens
+        self.pool_size = pool_size
         self.rng = np.random.default_rng(seed)
 
     def __iter__(self):
@@ -52,10 +55,14 @@ class BucketBatchSampler(Sampler):
         for start in range(0, len(perm), self.pool_size):
             pool = perm[start : start + self.pool_size]
             pool = pool[np.argsort(self.lengths[pool], kind="stable")]
-            batches += [pool[i : i + self.batch_size].tolist()
-                        for i in range(0, len(pool), self.batch_size)]
+            batch: list[int] = []
+            for idx in pool:
+                # sorted ascending -> the new game is the longest; padded size = count * its length
+                if batch and (len(batch) + 1) * self.lengths[idx] > self.max_tokens:
+                    batches.append(batch)
+                    batch = []
+                batch.append(int(idx))
+            if batch:
+                batches.append(batch)
         self.rng.shuffle(batches)
         yield from batches
-
-    def __len__(self) -> int:
-        return -(-len(self.lengths) // self.batch_size)  # ceil division
