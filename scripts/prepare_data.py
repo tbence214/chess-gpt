@@ -26,6 +26,7 @@ def month_files(month: str) -> list[str]:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--month", required=True, help="e.g. 2025-08")
+    p.add_argument("--split", default="train", help="label stored in meta.json")
     p.add_argument("--n-files", type=int, default=1)
     p.add_argument("--max-games", type=int, default=None)
     p.add_argument("--val-games", type=int, default=0)
@@ -71,7 +72,7 @@ def main() -> None:
                     "min_plies": MIN_PLIES, "max_tokens": MAX_TOKENS},
         "stats": dict(stats),
     }
-    write_dataset(args.out, train, {**meta, "split": "train", "n_games": len(train)})
+    write_dataset(args.out, train, {**meta, "split": args.split, "n_games": len(train)})
     if val:
         write_dataset(args.val_out, val, {**meta, "split": "val", "n_games": len(val)})
 
