@@ -12,8 +12,37 @@ def token_to_square(token_id: int) -> int | None:
     return square if 0 <= square < 64 else None
 
 
+def classify_from(board: chess.Board, token_id: int) -> str:
+    """Category of a predicted from-square in the current position."""
+    square = token_to_square(token_id)
+    if square is None:
+        return "not_square"
+    piece = board.piece_at(square)
+    if piece is None:
+        return "empty"
+    if piece.color != board.turn:
+        return "opponent_piece"
+    if not any(m.from_square == square for m in board.legal_moves):
+        return "immobile_piece"
+    return "correct"
+
+
+def classify_to(board: chess.Board, from_square: int, token_id: int,
+                promotion: int | None = None) -> str:
+    """Category of a predicted to-square, given the (true) from-square."""
+    to_square = token_to_square(token_id)
+    if to_square is None:
+        return "not_square"
+    move = chess.Move(from_square, to_square, promotion)
+    if move in board.legal_moves:
+        return "legal"
+    if board.is_pseudo_legal(move):
+        return "king_in_check"  # the piece may move like this, but the own king is left in check
+    return "other_illegal"
+
+
 def evaluate_game(ids: list[int], preds: list[int]) -> list[dict]:
-    """Check the model's predictions for every ply of one game.
+    """Classify the model's predictions for every ply of one game.
 
     ids:   the true game, <bos> ... <eos>
     preds: preds[j] is the predicted token for position j + 1
@@ -32,29 +61,30 @@ def evaluate_game(ids: list[int], preds: list[int]) -> list[dict]:
         assert token_to_square(ids[pos]) == true_move.from_square, f"misaligned at ply {ply}"
 
         from_pred, to_pred = preds[pos - 1], preds[pos]
-        from_sq, to_sq = token_to_square(from_pred), token_to_square(to_pred)
-
-        from_ok = from_sq is not None and any(
-            m.from_square == from_sq for m in board.legal_moves
-        )
         promotion = chess.QUEEN if true_move.promotion else None
-        to_ok = to_sq is not None and chess.Move(
-            true_move.from_square, to_sq, promotion
-        ) in board.legal_moves
-
-        n_tokens = 3 if true_move.promotion else 2
+        from_cat = classify_from(board, from_pred)
+        to_cat = classify_to(board, true_move.from_square, to_pred, promotion)
         promo_ok = preds[pos + 1] in PROMOTION_IDS if true_move.promotion else None
 
         records.append({
             "ply": ply,
+            "white_to_move": board.turn == chess.WHITE,
+            "piece": chess.piece_name(board.piece_type_at(true_move.from_square)),
+            "in_check": board.is_check(),
+            "capture": board.is_capture(true_move),
+            "castling": board.is_castling(true_move),
+            "en_passant": board.is_en_passant(true_move),
+            "promotion": bool(true_move.promotion),
             "from_pred": from_pred,
             "to_pred": to_pred,
-            "from_ok": from_ok,
-            "to_ok": to_ok,
+            "from_cat": from_cat,
+            "to_cat": to_cat,
+            "from_ok": from_cat == "correct",
+            "to_ok": to_cat == "legal",
             "promo_ok": promo_ok,
         })
         board.push(true_move)
-        pos += n_tokens
+        pos += 3 if true_move.promotion else 2
 
     # Alignment guard: after the last move we must be exactly at <eos>
     assert ids[pos] == EOS_ID and pos == len(ids) - 1, "did not end at <eos>"

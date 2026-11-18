@@ -1,10 +1,11 @@
 from pathlib import Path
 
+import chess
 import pytest
 
 from chessgpt.data import load_tokenized, movetext_to_uci
-from chessgpt.eval_legality import evaluate_game, token_to_square
-from chessgpt.tokenizer import PAD_ID, encode
+from chessgpt.eval_legality import classify_from, classify_to, evaluate_game, token_to_square
+from chessgpt.tokenizer import EOS_ID, PAD_ID, TOKEN_TO_ID, encode
 
 TEST_DATA = Path(__file__).parents[1] / "data" / "test"
 
@@ -61,3 +62,56 @@ def test_oracle_is_fully_legal_on_real_test_games():
         assert all(promos), f"game {i}"
         n_plies += len(records)
     assert n_plies > 50_000  # ~1000 games x ~68 plies
+
+
+T = TOKEN_TO_ID  # shorthand: T["e4"] is the token id of square e4
+
+# White knight on e2 is pinned to the king on e1 by the black rook on e7
+PIN_FEN = "4k3/4r3/8/8/8/8/4N3/4K3 w - - 0 1"
+# Black rook on d2 attacks d1, e2 and f2 around the white king on e1
+KING_FEN = "4k3/8/8/8/8/8/3r4/4K3 w - - 0 1"
+
+
+@pytest.mark.parametrize("fen, token, expected", [
+    (chess.STARTING_FEN, T["g1"], "correct"),         # knight can jump out
+    (chess.STARTING_FEN, T["e4"], "empty"),
+    (chess.STARTING_FEN, T["e7"], "opponent_piece"),  # black pawn, but white to move
+    (chess.STARTING_FEN, T["a1"], "immobile_piece"),  # rook boxed in
+    (PIN_FEN,            T["e2"], "immobile_piece"),  # pinned knight has no legal move
+    (chess.STARTING_FEN, EOS_ID,  "not_square"),
+    (chess.STARTING_FEN, T["q"],  "not_square"),
+])
+def test_classify_from(fen, token, expected):
+    assert classify_from(chess.Board(fen), token) == expected
+
+
+@pytest.mark.parametrize("fen, from_sq, token, expected", [
+    (chess.STARTING_FEN, chess.G1, T["f3"], "legal"),
+    (PIN_FEN,            chess.E2, T["c3"], "king_in_check"),  # pinned knight moves away
+    (KING_FEN,           chess.E1, T["e2"], "king_in_check"),  # king steps into attack
+    (chess.STARTING_FEN, chess.G1, T["g3"], "other_illegal"),  # not a knight jump
+    (chess.STARTING_FEN, chess.G1, T["e2"], "other_illegal"),  # own pawn on target
+    (chess.STARTING_FEN, chess.F1, T["c4"], "other_illegal"),  # bishop path blocked
+    (chess.STARTING_FEN, chess.G1, EOS_ID,  "not_square"),
+])
+def test_classify_to(fen, from_sq, token, expected):
+    assert classify_to(chess.Board(fen), from_sq, token) == expected
+
+
+def test_always_eos_predictor_is_all_not_square():
+    ids = encode(movetext_to_uci(CASTLING_GAME))
+    records = evaluate_game(ids, [EOS_ID] * len(ids))
+    assert all(r["from_cat"] == "not_square" and r["to_cat"] == "not_square" for r in records)
+
+
+def test_context_fields_on_hand_games():
+    castling = evaluate_game(*(lambda ids: (ids, oracle(ids)))(encode(movetext_to_uci(CASTLING_GAME))))
+    assert castling[6]["castling"] and castling[6]["piece"] == "king"   # 4. O-O is ply 6
+    assert castling[0]["piece"] == "pawn" and castling[0]["white_to_move"]
+    assert not castling[1]["white_to_move"]
+
+    ep = evaluate_game(*(lambda ids: (ids, oracle(ids)))(encode(movetext_to_uci(EN_PASSANT_GAME))))
+    assert ep[4]["en_passant"] and ep[4]["capture"]                      # 3. exd6 is ply 4
+
+    promo = evaluate_game(*(lambda ids: (ids, oracle(ids)))(encode(movetext_to_uci(PROMOTION_GAME))))
+    assert promo[-1]["promotion"] and promo[-1]["capture"]               # 5. bxa8=Q
