@@ -3,6 +3,11 @@ from pathlib import Path
 import chess
 import pytest
 
+import torch
+
+from chessgpt.eval_legality import evaluate_model, last_token_argmax, teacher_forced_preds
+from chessgpt.model import GPT, GPTConfig
+
 from chessgpt.data import load_tokenized, movetext_to_uci
 from chessgpt.eval_legality import classify_from, classify_to, evaluate_game, token_to_square
 from chessgpt.tokenizer import EOS_ID, PAD_ID, TOKEN_TO_ID, encode
@@ -78,7 +83,7 @@ KING_FEN = "4k3/8/8/8/8/8/3r4/4K3 w - - 0 1"
     (chess.STARTING_FEN, T["e7"], "opponent_piece"),  # black pawn, but white to move
     (chess.STARTING_FEN, T["a1"], "immobile_piece"),  # rook boxed in
     (PIN_FEN,            T["e2"], "immobile_piece"),  # pinned knight has no legal move
-    (chess.STARTING_FEN, EOS_ID,  "not_square"),
+    (chess.STARTING_FEN, EOS_ID, "end_of_game"),
     (chess.STARTING_FEN, T["q"],  "not_square"),
 ])
 def test_classify_from(fen, token, expected):
@@ -101,7 +106,7 @@ def test_classify_to(fen, from_sq, token, expected):
 def test_always_eos_predictor_is_all_not_square():
     ids = encode(movetext_to_uci(CASTLING_GAME))
     records = evaluate_game(ids, [EOS_ID] * len(ids))
-    assert all(r["from_cat"] == "not_square" and r["to_cat"] == "not_square" for r in records)
+    assert all(r["from_cat"] == "end_of_game" and r["to_cat"] == "not_square" for r in records)
 
 
 def test_context_fields_on_hand_games():
@@ -115,3 +120,38 @@ def test_context_fields_on_hand_games():
 
     promo = evaluate_game(*(lambda ids: (ids, oracle(ids)))(encode(movetext_to_uci(PROMOTION_GAME))))
     assert promo[-1]["promotion"] and promo[-1]["capture"]               # 5. bxa8=Q
+
+
+HAND_GAMES = [CASTLING_GAME, EN_PASSANT_GAME, PROMOTION_GAME]
+
+
+def tiny_model() -> GPT:
+    torch.manual_seed(0)
+    model = GPT(GPTConfig(n_layer=2, n_embd=32, n_head=4, max_seq_len=64)).eval()
+    with torch.no_grad():
+        model.lm_head.weight.mul_(50)  # spread logits so argmax is not decided by float noise
+    return model
+
+
+def test_batched_predictions_match_prefix_predictions():
+    # One pass over the whole game must give the same next-token predictions as
+    # running every prefix separately: checks batching, padding and indexing
+    model = tiny_model()
+    games = [encode(movetext_to_uci(m)) for m in HAND_GAMES]
+    for g, preds in zip(games, teacher_forced_preds(model, games, "cpu")):
+        assert len(preds) == len(g) - 1
+        prefixes = [g[: j + 1] for j in range(len(g) - 1)]
+        assert last_token_argmax(model, prefixes, "cpu") == preds
+
+
+def test_evaluate_model_records_are_consistent():
+    model = tiny_model()
+    games = [encode(movetext_to_uci(m)) for m in HAND_GAMES]
+    records, n_mismatch = evaluate_model(model, games, "cpu")
+    assert len(records) == sum(len(movetext_to_uci(m)) for m in HAND_GAMES)
+    assert n_mismatch == 0
+    for r in records:
+        if r["full_legal"]:
+            assert r["from_ok"]
+        if not r["from_ok"]:
+            assert r["full_fail"] == "from"

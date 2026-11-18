@@ -1,7 +1,12 @@
 """Legality evaluation of next-token predictions under teacher forcing."""
-import chess
+from collections import defaultdict
 
+import chess
+import torch
+
+from chessgpt.model import GPT, GPTConfig
 from chessgpt.tokenizer import BOS_ID, EOS_ID, SQUARE_OFFSET, TOKEN_TO_ID, decode
+from chessgpt.train import collate_games
 
 PROMOTION_IDS = {TOKEN_TO_ID[p] for p in "qrbn"}
 
@@ -14,6 +19,8 @@ def token_to_square(token_id: int) -> int | None:
 
 def classify_from(board: chess.Board, token_id: int) -> str:
     """Category of a predicted from-square in the current position."""
+    if token_id == EOS_ID:
+        return "end_of_game"  # predicts resignation/end, not a rule violation
     square = token_to_square(token_id)
     if square is None:
         return "not_square"
@@ -68,6 +75,7 @@ def evaluate_game(ids: list[int], preds: list[int]) -> list[dict]:
 
         records.append({
             "ply": ply,
+            "pos": pos,
             "white_to_move": board.turn == chess.WHITE,
             "piece": chess.piece_name(board.piece_type_at(true_move.from_square)),
             "in_check": board.is_check(),
@@ -89,3 +97,108 @@ def evaluate_game(ids: list[int], preds: list[int]) -> list[dict]:
     # Alignment guard: after the last move we must be exactly at <eos>
     assert ids[pos] == EOS_ID and pos == len(ids) - 1, "did not end at <eos>"
     return records
+
+
+def load_model(path: str, device: str, random_init: bool = False, seed: int = 0) -> GPT:
+    """Load a checkpoint; with random_init, build the same architecture untrained (baseline)."""
+    ckpt = torch.load(path, map_location="cpu")
+    torch.manual_seed(seed)
+    model = GPT(GPTConfig(**ckpt["config"]["model"]))
+    if not random_init:
+        model.load_state_dict(ckpt["model"])
+    return model.to(device).eval()
+
+
+def chunk_by_tokens(seqs: list[list[int]], max_tokens: int) -> list[list[int]]:
+    """Group sequence indices into batches of similar length within a token budget."""
+    order = sorted(range(len(seqs)), key=lambda i: len(seqs[i]))
+    chunks, chunk = [], []
+    for i in order:
+        if chunk and (len(chunk) + 1) * len(seqs[i]) > max_tokens:
+            chunks.append(chunk)
+            chunk = []
+        chunk.append(i)
+    if chunk:
+        chunks.append(chunk)
+    return chunks
+
+
+@torch.no_grad()
+def teacher_forced_preds(model: GPT, games: list[list[int]], device: str,
+                         max_tokens: int = 32768) -> list[list[int]]:
+    """For each game: preds[j] = argmax of the model output at position j (input = game minus <eos>)."""
+    inputs = [g[:-1] for g in games]
+    out: list[list[int]] = [[] for _ in games]
+    for chunk in chunk_by_tokens(inputs, max_tokens):
+        batch = collate_games([torch.tensor(inputs[i]) for i in chunk]).to(device)
+        argmax = model(batch)[0].argmax(dim=-1).cpu()
+        for row, i in enumerate(chunk):
+            out[i] = argmax[row, : len(inputs[i])].tolist()
+    return out
+
+
+@torch.no_grad()
+def last_token_argmax(model: GPT, prefixes: list[list[int]], device: str,
+                      max_tokens: int = 32768) -> list[int]:
+    """For each prefix: the argmax prediction for the token that follows it."""
+    out = [0] * len(prefixes)
+    for chunk in chunk_by_tokens(prefixes, max_tokens):
+        batch = collate_games([torch.tensor(prefixes[i]) for i in chunk]).to(device)
+        logits = model(batch)[0]
+        last = torch.tensor([len(prefixes[i]) - 1 for i in chunk], device=device)
+        preds = logits[torch.arange(len(chunk), device=device), last].argmax(dim=-1).tolist()
+        for i, p in zip(chunk, preds):
+            out[i] = p
+    return out
+
+
+def evaluate_model(model: GPT, games: list[list[int]], device: str) -> tuple[list[dict], int]:
+    """Teacher-forced per-ply records plus full-move legality (model picks both tokens).
+
+    Returns (records, n_mismatch). n_mismatch counts plies where the model's own
+    from-square equals the true one but its to-square differs between the two
+    passes; it must be 0, otherwise batching or indexing is broken.
+    """
+    preds = teacher_forced_preds(model, games, device)
+    records = []
+    for g, (ids, p) in enumerate(zip(games, preds)):
+        for r in evaluate_game(ids, p):
+            r.update(game=g, full_to_pred=None, full_legal=False, full_fail="from")
+            records.append(r)
+
+    # Pass 2: the model's to-square after its OWN from-square (only where that is a movable piece)
+    todo = [r for r in records if r["from_ok"]]
+    prefixes = [games[r["game"]][: r["pos"]] + [r["from_pred"]] for r in todo]
+    for r, t in zip(todo, last_token_argmax(model, prefixes, device)):
+        r["full_to_pred"] = t
+
+    # Classify on the board: replay each game once
+    todo_by_game: dict[int, dict[int, dict]] = defaultdict(dict)
+    for r in todo:
+        todo_by_game[r["game"]][r["ply"]] = r
+    needs_promotion, n_mismatch = [], 0
+    for g, by_ply in todo_by_game.items():
+        board = chess.Board()
+        for ply, uci in enumerate(decode(games[g])):
+            r = by_ply.get(ply)
+            if r is not None:
+                if r["from_pred"] == games[g][r["pos"]] and r["full_to_pred"] != r["to_pred"]:
+                    n_mismatch += 1
+                from_sq = token_to_square(r["from_pred"])
+                to_sq = token_to_square(r["full_to_pred"])
+                if to_sq is not None and chess.Move(from_sq, to_sq) in board.legal_moves:
+                    r["full_legal"], r["full_fail"] = True, None
+                elif to_sq is not None and chess.Move(from_sq, to_sq, chess.QUEEN) in board.legal_moves:
+                    needs_promotion.append(r)  # legal only with a promotion piece -> pass 3
+                else:
+                    r["full_fail"] = "to"
+            board.push_uci(uci)
+
+    # Pass 3 (rare): promotion piece after the model's own from- and to-square
+    if needs_promotion:
+        prefixes = [games[r["game"]][: r["pos"]] + [r["from_pred"], r["full_to_pred"]]
+                    for r in needs_promotion]
+        for r, t in zip(needs_promotion, last_token_argmax(model, prefixes, device)):
+            ok = t in PROMOTION_IDS
+            r["full_legal"], r["full_fail"] = ok, (None if ok else "promotion")
+    return records, n_mismatch
