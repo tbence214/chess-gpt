@@ -85,6 +85,10 @@ CUDA 13, which needs driver ≥ 580.
 
 ## Reproducing
 
+**Shortcut: use the trained model.** Download `step_035000.pt` from the
+[v1.0 release](../../releases/tag/v1.0) into `checkpoints/final/`. With it you can skip training and
+run step 3 (evaluation) and the notebook demo directly; steps 1 (data) is still needed for evaluation.
+
 All commands run from the repository root with the `chessgpt` environment active.
 
 **1. Data** (downloads ~7 GB of parquet files into the Hugging Face cache)
